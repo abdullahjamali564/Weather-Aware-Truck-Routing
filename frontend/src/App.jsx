@@ -122,7 +122,7 @@ function App() {
           <div className="map-wrap">
             <MapContainer center={PAKISTAN_CENTER} zoom={5} scrollWheelZoom className="map">
               <FitRouteBounds routes={result.routes} />
-              <TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+              <TileLayer attribution='Tiles &copy; Esri — Sources: Esri, TomTom, Garmin, FAO, NOAA, USGS, OpenStreetMap contributors, and the GIS User Community' url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}" />
               {result.routes.map((route) => {
                 const active = route.id === (selectedRoute?.id)
                 const positions = route.geometry.map(([lon, lat]) => [lat, lon])
