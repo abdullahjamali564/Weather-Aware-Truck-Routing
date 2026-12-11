@@ -5,6 +5,7 @@ import './App.css'
 
 const API_URL = '/api/routes/'
 const PAKISTAN_CENTER = [30.3753, 69.3451]
+const ROUTE_COLORS = ['#3157d5', '#e0782f', '#16845f']
 
 function pakistanLocalDateTime() {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -82,6 +83,7 @@ function App() {
       const response = await axios.post(API_URL, form)
       setResult(response.data)
       setSelectedId(response.data.recommendedId)
+      setForecastHour(0)
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Could not calculate routes. Check your connection and try again.')
     } finally {
@@ -123,10 +125,10 @@ function App() {
             <MapContainer center={PAKISTAN_CENTER} zoom={5} scrollWheelZoom className="map">
               <FitRouteBounds routes={result.routes} />
               <TileLayer attribution='Tiles &copy; Esri — Sources: Esri, TomTom, Garmin, FAO, NOAA, USGS, OpenStreetMap contributors, and the GIS User Community' url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}" />
-              {result.routes.map((route) => {
-                const active = route.id === (selectedRoute?.id)
+              {result.routes.filter((route) => route.id !== selectedRoute?.id).map((route) => {
+                const routeColor = ROUTE_COLORS[route.id % ROUTE_COLORS.length]
                 const positions = route.geometry.map(([lon, lat]) => [lat, lon])
-                return <Polyline key={route.id} positions={positions} pathOptions={{ color: active ? '#3157d5' : route.recommended ? '#607dde' : '#9aa3b5', weight: active ? 7 : 4, opacity: active ? 1 : 0.7, dashArray: active ? undefined : '7 7' }} eventHandlers={{ click: () => setSelectedId(route.id) }} />
+                return <Polyline key={route.id} positions={positions} pathOptions={{ color: routeColor, weight: 4, opacity: 0.65, dashArray: '7 7' }} eventHandlers={{ click: () => setSelectedId(route.id) }} />
               })}
               {result.routes.flatMap((route) => route.checkpoints.map((checkpoint, index) => {
                 const active = route.id === selectedRoute?.id
@@ -143,6 +145,19 @@ function App() {
                   </Fragment>
                 )
               }))}
+              {selectedRoute && (
+                <Fragment key={`selected-route-${selectedRoute.id}`}>
+                  <Polyline
+                    positions={selectedRoute.geometry.map(([lon, lat]) => [lat, lon])}
+                    pathOptions={{ color: '#fff', weight: 10, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false }}
+                  />
+                  <Polyline
+                    positions={selectedRoute.geometry.map(([lon, lat]) => [lat, lon])}
+                    pathOptions={{ color: ROUTE_COLORS[selectedRoute.id % ROUTE_COLORS.length], weight: 6, opacity: 1, lineCap: 'round', lineJoin: 'round' }}
+                    eventHandlers={{ click: () => setSelectedId(selectedRoute.id) }}
+                  />
+                </Fragment>
+              )}
             </MapContainer>
             <div className="forecast-control"><div className="forecast-title"><span>Corridor heatmap</span><strong>{forecastHour === 0 ? 'Now' : `+${forecastHour}h`}</strong></div><input aria-label="Forecast hour" type="range" min="0" max="48" value={forecastHour} onChange={(event) => setForecastHour(Number(event.target.value))} /><div className="forecast-ticks"><span>Now</span><span>+12h</span><span>+24h</span><span>+36h</span><span>+48h</span></div><div className="forecast-at">Forecast · {formatForecastTime(result.forecastStart ? new Date(new Date(result.forecastStart).getTime() + forecastHour * 3600000).toISOString() : null)} PKT</div></div>
           </div>
@@ -150,12 +165,12 @@ function App() {
             <div className="route-header"><div><p className="eyebrow">Recommended routes</p><h2>{result.routes.length ? `${result.routes.length} options found` : 'Routes will appear here'}</h2></div><span className="route-date">Risk totals use checkpoint arrival weather</span></div>
             {result.routes.length ? <div className="route-grid">
               {result.routes.map((route) => (
-                <button key={route.id} className={`route-card ${route.id === selectedRoute?.id ? 'selected' : ''}`} onClick={() => setSelectedId(route.id)}>
-                  <div className="route-card-top"><div className="route-name"><span className={`rank rank-${route.rank}`}>{route.rank}</span><div><strong>{route.name}</strong><small>{route.distanceMiles} mi · {route.durationHours} hr</small></div></div>{route.recommended && <span className="best">Best route</span>}</div>
+                <button key={route.id} className={`route-card ${route.id === selectedRoute?.id ? 'selected' : ''}`} style={route.id === selectedRoute?.id ? { borderColor: ROUTE_COLORS[route.id % ROUTE_COLORS.length] } : undefined} onClick={() => setSelectedId(route.id)}>
+                  <div className="route-card-top"><div className="route-name"><span className={`rank rank-${route.rank}`} style={{ backgroundColor: ROUTE_COLORS[route.id % ROUTE_COLORS.length], color: '#fff' }}>{route.rank}</span><div><strong>{route.name}</strong><small>{route.distanceMiles} mi · {route.durationHours} hr</small></div></div>{route.recommended && <span className="best">Best route</span>}</div>
                   <div className="risk-stats"><div><small>Severe mi</small><strong>{route.severeMiles}</strong></div><div><small>High mi</small><strong>{route.highMiles}</strong></div><div><small>Avg. risk</small><strong>{route.averageRisk}</strong></div></div>
                 </button>
               ))}
-            </div> : <div className="empty-routes">Enter two locations in Pakistan and calculate a route to see weather-aware alternatives.</div>}
+            </div> : <div className="empty-routes">Enter origin and destination locations, then calculate route alternatives.</div>}
           </div>
           {selectedRoute && <div className="checkpoint-panel">
             <div className="checkpoint-heading"><h3>{selectedRoute.name} checkpoints</h3><span>{selectedRoute.checkpoints.length} weather points</span></div>

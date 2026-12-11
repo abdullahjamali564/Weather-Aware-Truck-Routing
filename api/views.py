@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import requests
+from django.core.cache import cache
 from django.conf import settings
 from django.http import FileResponse
 from django.http import JsonResponse
@@ -25,6 +26,9 @@ KG_PER_POUND = 0.45359237
 MM_PER_INCH = 25.4
 CM_PER_INCH = 2.54
 FORECAST_HOURS = 48
+WEATHER_BATCH_SIZE = 50
+WEATHER_CACHE_SECONDS = 900
+WEATHER_URL = 'https://api.open-meteo.com/v1/forecast'
 
 
 def health_check(request):
@@ -49,7 +53,7 @@ def haversine_miles(a, b):
 def geocode(query):
     response = requests.get(
         'https://nominatim.openstreetmap.org/search',
-        params={'q': query, 'format': 'json', 'limit': 1, 'countrycodes': 'pk'},
+        params={'q': query, 'format': 'json', 'limit': 1},
         headers={'User-Agent': 'WeatherAwareTruckRouting/1.0'},
         timeout=12,
     )
@@ -207,22 +211,54 @@ def classify_metric_condition(wind_kmh, rain_mm_per_hour, snow_cm_per_hour, load
     )
 
 
-def weather_at(lat, lon, arrival, forecast_start):
-    response = requests.get(
-        'https://api.open-meteo.com/v1/forecast',
-        params={
-            'latitude': lat,
-            'longitude': lon,
-            'hourly': 'windspeed_10m,rain,snowfall',
-            'wind_speed_unit': 'kmh',
-            'precipitation_unit': 'mm',
-            'forecast_days': 3,
-            'timezone': 'Asia/Karachi',
-        },
-        timeout=10,
-    )
-    response.raise_for_status()
-    hourly = response.json().get('hourly', {})
+def fetch_weather_forecasts(samples):
+    hourly_by_location = {}
+    missing = {}
+    for point, _, _ in samples:
+        latitude, longitude = round(point[1], 3), round(point[0], 3)
+        key = f'weather-v1:{latitude:.3f}:{longitude:.3f}'
+        if key not in hourly_by_location and key not in missing:
+            cached = cache.get(key)
+            if cached is None:
+                missing[key] = (latitude, longitude)
+            else:
+                hourly_by_location[key] = cached
+
+    locations = list(missing.items())
+    for start in range(0, len(locations), WEATHER_BATCH_SIZE):
+        batch = locations[start:start + WEATHER_BATCH_SIZE]
+        response = requests.get(
+            WEATHER_URL,
+            params={
+                'latitude': ','.join(f'{latitude:.3f}' for _, (latitude, _) in batch),
+                'longitude': ','.join(f'{longitude:.3f}' for _, (_, longitude) in batch),
+                'hourly': 'windspeed_10m,rain,snowfall',
+                'wind_speed_unit': 'kmh',
+                'precipitation_unit': 'mm',
+                'forecast_days': 3,
+                'timezone': 'Asia/Karachi',
+            },
+            timeout=20,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        forecasts = [payload] if isinstance(payload, dict) else payload
+        if len(forecasts) != len(batch):
+            raise requests.RequestException('Weather service returned an unexpected number of locations')
+        for (key, _), forecast_data in zip(batch, forecasts):
+            hourly = forecast_data.get('hourly', {})
+            if not hourly.get('time'):
+                raise requests.RequestException('Weather service returned no hourly forecast')
+            hourly_by_location[key] = hourly
+            cache.set(key, hourly, WEATHER_CACHE_SECONDS)
+
+    return [
+        hourly_by_location[f'weather-v1:{round(point[1], 3):.3f}:{round(point[0], 3):.3f}']
+        for point, _, _ in samples
+    ]
+
+
+def weather_at(hourly, arrival, forecast_start):
     times = hourly.get('time', [])
     if not times:
         raise requests.RequestException('Weather service returned no hourly forecast')
@@ -284,14 +320,11 @@ def sample_checkpoints(route, interval_miles, departure, forecast_start, load_kg
         target += interval_miles
 
     samples.append((coords[-1], total, departure + timedelta(seconds=duration)))
-    with ThreadPoolExecutor(max_workers=min(8, len(samples))) as executor:
-        weather_results = list(executor.map(
-            lambda sample: weather_at(sample[0][1], sample[0][0], sample[2], forecast_start),
-            samples,
-        ))
+    hourly_results = fetch_weather_forecasts(samples)
 
     checkpoints = []
-    for (point, distance_miles, arrival), result in zip(samples, weather_results):
+    for (point, distance_miles, arrival), hourly in zip(samples, hourly_results):
+        result = weather_at(hourly, arrival, forecast_start)
         weather = result['arrival']
         risk = classify_metric_condition(weather['wind'], weather['rain'], weather['snow'], load_kg)
         forecast = []

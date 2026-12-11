@@ -1,8 +1,8 @@
 # Weather-Aware Truck Routing
 
-React and Django application configured for Pakistan. It defaults to Lahore–Islamabad, uses PKT and metric weather/load entry, and reports route distances and checkpoint intervals in miles as specified by the assessment.
+React and Django application with a Pakistan-focused default trip. It defaults to Lahore–Islamabad, uses PKT and metric weather/load entry, and reports route distances and checkpoint intervals in miles as specified by the assessment.
 
-The app accepts locations in Pakistan and generates three distinct routes with OSRM, adding API-routed waypoint alternatives when the router returns fewer than three. Metric weather and load inputs are converted to the assessment's original mph, inches/hour, and pound thresholds before risk classification.
+The app accepts origin and destination locations and generates three distinct routes with OSRM, adding API-routed waypoint alternatives when the router returns fewer than three. Metric weather and load inputs are converted to the assessment's original mph, inches/hour, and pound thresholds before risk classification.
 
 Weather is sampled every 10, 25, or 50 miles at each checkpoint's estimated truck arrival time. Route ranking is ordered by severe miles, high-only miles, mile-weighted average risk, then duration. The map shows every route and its checkpoints; the selected route's details remain visible below. Its 0–48 hour slider changes the corridor heatmap using hourly Open-Meteo forecasts.
 
@@ -25,6 +25,15 @@ npm run dev
 ```
 
 Open `http://localhost:5173`.
+
+## Verify
+
+```powershell
+py -3.12 manage.py test
+cd frontend
+npm run lint
+npm run build
+```
 
 ## APIs
 

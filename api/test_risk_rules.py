@@ -6,6 +6,7 @@ from django.test import SimpleTestCase
 from .views import (
     classify_condition,
     classify_metric_condition,
+    fetch_weather_forecasts,
     osrm_routes,
     rank_routes,
     sample_checkpoints,
@@ -21,6 +22,22 @@ HOURLY_FORECAST = [
 
 
 class RiskRuleTests(SimpleTestCase):
+    def test_rain_threshold_boundaries(self):
+        self.assertEqual(classify_condition(20, 0.099, 0, 20000), 'Low')
+        self.assertEqual(classify_condition(20, 0.10, 0, 20000), 'Moderate')
+        self.assertEqual(classify_condition(20, 0.25, 0, 20000), 'High')
+        self.assertEqual(classify_condition(20, 0.50, 0, 20000), 'Severe')
+        self.assertEqual(classify_condition(20, 1.00, 0, 20000), 'Severe')
+        self.assertEqual(classify_condition(20, 1.001, 0, 20000), 'No Travel')
+
+    def test_snow_threshold_boundaries(self):
+        self.assertEqual(classify_condition(20, 0, 0.499, 20000), 'Low')
+        self.assertEqual(classify_condition(20, 0, 0.50, 20000), 'Moderate')
+        self.assertEqual(classify_condition(20, 0, 1.00, 20000), 'High')
+        self.assertEqual(classify_condition(20, 0, 2.00, 20000), 'Severe')
+        self.assertEqual(classify_condition(20, 0, 3.00, 20000), 'Severe')
+        self.assertEqual(classify_condition(20, 0, 3.001, 20000), 'No Travel')
+
     def test_wind_speed_over_fifty_four_is_no_travel(self):
         self.assertEqual(classify_condition(55, 0, 0, 20000), 'No Travel')
 
@@ -43,8 +60,9 @@ class RiskRuleTests(SimpleTestCase):
     def test_exact_load_cutoff_does_not_apply_heavy_load_rule(self):
         self.assertEqual(classify_metric_condition(72.42048, 0, 0, 30000 * 0.45359237), 'Severe')
 
+    @patch('api.views.fetch_weather_forecasts', side_effect=lambda samples: [None] * len(samples))
     @patch('api.views.weather_at', return_value={'arrival': ARRIVAL_WEATHER, 'forecast': HOURLY_FORECAST})
-    def test_checkpoint_intervals_follow_the_three_required_mile_choices(self, _weather_at):
+    def test_checkpoint_intervals_follow_the_three_required_mile_choices(self, _weather_at, _fetch_weather):
         route = {
             'geometry': {'coordinates': [[0, 0], [2, 0]]},
             'duration': 3600,
@@ -63,6 +81,27 @@ class RiskRuleTests(SimpleTestCase):
                 self.assertGreater(checkpoints[-1]['mile'], expected_miles[-1])
         self.assertEqual(len(checkpoints[0]['forecast']), 49)
         self.assertEqual(checkpoints[0]['forecast'][24]['risk'], 'No Travel')
+
+    @patch('api.views.requests.get')
+    @patch('api.views.cache')
+    def test_weather_forecasts_are_batched_and_cached(self, weather_cache, get):
+        hourly = {'time': ['2026-01-01T00:00'], 'windspeed_10m': [10], 'rain': [0], 'snowfall': [0]}
+        weather_cache.get.side_effect = [None, None, hourly, hourly]
+        get.return_value.json.return_value = [{'hourly': hourly}, {'hourly': hourly}]
+        samples = [
+            ([68.419321, 30.687871], 10, datetime(2026, 1, 1, tzinfo=timezone.utc)),
+            ([68.5, 31.0], 20, datetime(2026, 1, 1, tzinfo=timezone.utc)),
+        ]
+
+        forecasts = fetch_weather_forecasts(samples)
+
+        self.assertEqual(len(forecasts), 2)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(get.call_args.kwargs['params']['latitude'], '30.688,31.000')
+        self.assertEqual(get.call_args.kwargs['params']['longitude'], '68.419,68.500')
+        self.assertEqual(weather_cache.set.call_count, 2)
+        self.assertEqual(fetch_weather_forecasts(samples), [hourly, hourly])
+        self.assertEqual(get.call_count, 1)
 
     def test_route_risk_totals_include_the_first_checkpoint_segment(self):
         route = {'distance': 30000, 'duration': 3600, 'geometry': {'coordinates': []}}
