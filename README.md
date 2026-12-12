@@ -51,19 +51,3 @@ The route search can be cancelled in the interface. External provider failures a
 ## Live application
 
 The production application is hosted on Vercel: [Weather-Aware Truck Routing](https://weather-aware-truck-routing-teal-iota.vercel.app/).
-
-## Deploy on Render
-
-The repository includes a Dockerfile and `render.yaml` blueprint. Push the project to a GitHub repository, then create a new Render Blueprint and select that repository. Render builds the React app, collects Django static assets, creates a generated Django secret, and starts the Django/Gunicorn service. The `/api/health/` endpoint is used for health checks.
-
-The free Render service may sleep when idle. Public geocoding, routing, and forecast APIs are subject to their own availability and rate limits.
-
-## 5–10 minute walkthrough
-
-The steps below are a recording outline; record the Loom video separately and include its link with the submission.
-
-1. Introduce the Lahore–Islamabad trip and show departure (PKT), load weight (kg), and each mile-based sampling interval.
-2. Calculate and compare all three routes; point out the recommendation order and travel-time tie-breaker.
-3. Select each route to show its checkpoints, arrival ETAs, weather readings, and risk classifications.
-4. Move the corridor heatmap slider from Now through +48h and explain that these hourly map colors are separate from the route's arrival-time risk totals.
-5. Briefly explain the imperial assessment thresholds and their conversions from metric input/weather values.
