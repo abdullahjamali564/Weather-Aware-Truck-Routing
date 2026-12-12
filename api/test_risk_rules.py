@@ -1,12 +1,16 @@
+import json
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+import requests
+from django.core.cache import cache
 from django.test import SimpleTestCase
 
 from .views import (
     classify_condition,
     classify_metric_condition,
     fetch_weather_forecasts,
+    geocode,
     osrm_routes,
     rank_routes,
     sample_checkpoints,
@@ -163,3 +167,79 @@ class RiskRuleTests(SimpleTestCase):
 
         self.assertEqual(len(result), 3)
         self.assertEqual([route['distance'] for route in result], [10000, 20000, 30000])
+        self.assertEqual(osrm_routes((0, 0), (0.1, 0.1)), result)
+        self.assertEqual(get.call_count, 1)
+
+    @patch('api.views.requests.get')
+    def test_geocoding_results_are_cached_case_insensitively(self, get):
+        get.return_value.json.return_value = [{'lon': '73.05', 'lat': '31.55'}]
+
+        self.assertEqual(geocode('Lahore'), (73.05, 31.55))
+        self.assertEqual(geocode('lahore'), (73.05, 31.55))
+
+        self.assertEqual(get.call_count, 1)
+
+
+class RouteEndpointHardeningTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
+    def post_route(self, payload):
+        return self.client.post(
+            '/api/routes/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+    def test_rejects_non_text_locations_and_unbounded_or_non_finite_loads(self):
+        base_payload = {
+            'origin': 'Lahore',
+            'destination': 'Islamabad',
+            'departure': '2026-12-12T20:00',
+            'loadWeight': '18000',
+        }
+        cases = (
+            ({**base_payload, 'origin': 10}, 'must be text'),
+            ({**base_payload, 'origin': 'x' * 121}, '120 characters'),
+            ({**base_payload, 'loadWeight': 'NaN'}, 'Load weight'),
+            ({**base_payload, 'loadWeight': 'inf'}, 'Load weight'),
+            ({**base_payload, 'loadWeight': '100001'}, 'Load weight'),
+        )
+        for payload, expected_error in cases:
+            with self.subTest(payload=payload):
+                response = self.post_route(payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(expected_error, response.json()['error'])
+
+    def test_rejects_oversized_request_body(self):
+        response = self.client.post(
+            '/api/routes/',
+            data=' ' * 16_385,
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 413)
+
+    @patch('api.views.ROUTE_RATE_LIMIT', 1)
+    def test_rate_limit_returns_429_and_retry_after(self):
+        payload = {'origin': '', 'destination': '', 'departure': '', 'loadWeight': '1'}
+
+        self.assertEqual(self.post_route(payload).status_code, 400)
+        limited_response = self.post_route(payload)
+
+        self.assertEqual(limited_response.status_code, 429)
+        self.assertEqual(limited_response['Retry-After'], '60')
+
+    @patch('api.views.geocode', side_effect=requests.Timeout('provider detail'))
+    def test_provider_errors_are_logged_but_not_returned_to_the_client(self, _geocode):
+        payload = {
+            'origin': 'Lahore',
+            'destination': 'Islamabad',
+            'departure': '2026-12-12T20:00',
+            'loadWeight': '18000',
+        }
+
+        response = self.post_route(payload)
+
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn('provider detail', response.content.decode())

@@ -1,4 +1,6 @@
+import hashlib
 import json
+import logging
 import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -14,6 +16,8 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 
+logger = logging.getLogger(__name__)
+
 RISK_ORDER = {'Low': 1, 'Moderate': 2, 'High': 3, 'Severe': 4, 'No Travel': 5}
 RISK_COLORS = {
     'Low': '#16a34a',
@@ -28,7 +32,18 @@ CM_PER_INCH = 2.54
 FORECAST_HOURS = 48
 WEATHER_BATCH_SIZE = 50
 WEATHER_CACHE_SECONDS = 900
+GEOCODE_CACHE_SECONDS = 86400
+ROUTE_CACHE_SECONDS = 900
+ROUTE_RATE_LIMIT = 10
+ROUTE_RATE_WINDOW_SECONDS = 60
+MAX_REQUEST_BODY_BYTES = 16_384
+MAX_LOCATION_LENGTH = 120
+MAX_LOAD_KG = 100_000
 WEATHER_URL = 'https://api.open-meteo.com/v1/forecast'
+
+
+class RouteNotFoundError(Exception):
+    pass
 
 
 def health_check(request):
@@ -42,6 +57,17 @@ def frontend_index(request):
     return FileResponse(index_file.open('rb'), content_type='text/html')
 
 
+def is_route_rate_limited(request):
+    client_ip = request.META.get('REMOTE_ADDR', 'unknown')
+    cache_key = 'route-rate:' + hashlib.sha256(client_ip.encode('utf-8')).hexdigest()
+    if cache.add(cache_key, 1, timeout=ROUTE_RATE_WINDOW_SECONDS):
+        return False
+    try:
+        return cache.incr(cache_key) > ROUTE_RATE_LIMIT
+    except ValueError:
+        return not cache.add(cache_key, 1, timeout=ROUTE_RATE_WINDOW_SECONDS)
+
+
 def haversine_miles(a, b):
     lat1, lon1 = math.radians(a[1]), math.radians(a[0])
     lat2, lon2 = math.radians(b[1]), math.radians(b[0])
@@ -51,6 +77,11 @@ def haversine_miles(a, b):
 
 
 def geocode(query):
+    cache_key = 'geocode-v1:' + hashlib.sha256(query.casefold().encode('utf-8')).hexdigest()
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+
     response = requests.get(
         'https://nominatim.openstreetmap.org/search',
         params={'q': query, 'format': 'json', 'limit': 1},
@@ -60,11 +91,19 @@ def geocode(query):
     response.raise_for_status()
     data = response.json()
     if not data:
-        raise ValueError(f'Location not found: {query}')
-    return float(data[0]['lon']), float(data[0]['lat'])
+        raise RouteNotFoundError('Location not found')
+    coordinates = float(data[0]['lon']), float(data[0]['lat'])
+    cache.set(cache_key, coordinates, GEOCODE_CACHE_SECONDS)
+    return coordinates
 
 
 def osrm_routes(origin, destination):
+    coordinates_key = f'{origin[0]:.5f},{origin[1]:.5f};{destination[0]:.5f},{destination[1]:.5f}'
+    cache_key = 'routes-v1:' + hashlib.sha256(coordinates_key.encode('ascii')).hexdigest()
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+
     coords = f'{origin[0]},{origin[1]};{destination[0]},{destination[1]}'
     response = requests.get(
         f'https://router.project-osrm.org/route/v1/driving/{coords}',
@@ -74,7 +113,7 @@ def osrm_routes(origin, destination):
     response.raise_for_status()
     routes = response.json().get('routes', [])
     if not routes:
-        raise ValueError('No route found')
+        raise RouteNotFoundError('No route found')
 
     distinct_routes = []
     for route in routes:
@@ -102,11 +141,13 @@ def osrm_routes(origin, destination):
                     break
 
     if len(distinct_routes) < 3:
-        raise ValueError(
+        raise RouteNotFoundError(
             f'The routing service found only {len(distinct_routes)} distinct routes. '
             'Try a different origin or destination.'
         )
-    return distinct_routes[:3]
+    routes = distinct_routes[:3]
+    cache.set(cache_key, routes, ROUTE_CACHE_SECONDS)
+    return routes
 
 
 def alternate_waypoints(origin, destination):
@@ -402,25 +443,48 @@ def rank_routes(routes):
 def route_plan_view(request):
     if request.method != 'POST':
         return JsonResponse({'error': 'POST required'}, status=405)
+    if is_route_rate_limited(request):
+        response = JsonResponse(
+            {'error': 'Too many route requests. Please wait a minute and try again.'},
+            status=429,
+        )
+        response['Retry-After'] = str(ROUTE_RATE_WINDOW_SECONDS)
+        return response
     return RoutePlanView().dispatch(request)
 
 
 class RoutePlanView(View):
     def post(self, request):
+        if len(request.body) > MAX_REQUEST_BODY_BYTES:
+            return JsonResponse({'error': 'Request is too large.'}, status=413)
+
         try:
             data = json.loads(request.body)
-            origin_text = data['origin'].strip()
-            destination_text = data['destination'].strip()
-            departure = datetime.fromisoformat(data['departure'].replace('Z', '+00:00'))
+            if not isinstance(data, dict):
+                raise ValueError('Request must be a JSON object')
+            origin_text = data['origin']
+            destination_text = data['destination']
+            if not isinstance(origin_text, str) or not isinstance(destination_text, str):
+                raise ValueError('Origin and destination must be text')
+            origin_text = origin_text.strip()
+            destination_text = destination_text.strip()
+            departure_text = data['departure']
+            if not origin_text or not destination_text:
+                raise ValueError('Origin and destination are required')
+            if len(origin_text) > MAX_LOCATION_LENGTH or len(destination_text) > MAX_LOCATION_LENGTH:
+                raise ValueError(f'Locations must be {MAX_LOCATION_LENGTH} characters or fewer')
+            if not isinstance(departure_text, str) or len(departure_text) > 40:
+                raise ValueError('Enter a valid departure date and time')
+            departure = datetime.fromisoformat(departure_text.replace('Z', '+00:00'))
             if timezone.is_naive(departure):
                 departure = timezone.make_aware(departure, timezone.get_current_timezone())
             load_kg = float(data['loadWeight'])
             interval = int(data.get('interval', 25))
             if interval not in (10, 25, 50):
                 raise ValueError('Checkpoint interval must be 10, 25, or 50 miles')
-            if load_kg <= 0:
-                raise ValueError('Load weight must be greater than zero kilograms')
-        except (KeyError, TypeError, ValueError) as exc:
+            if not math.isfinite(load_kg) or not 0 < load_kg <= MAX_LOAD_KG:
+                raise ValueError(f'Load weight must be greater than zero and no more than {MAX_LOAD_KG:,} kg')
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
             return JsonResponse({'error': str(exc)}, status=400)
 
         try:
@@ -447,9 +511,23 @@ class RoutePlanView(View):
                 'recommendedId': ranked[0]['id'],
                 'forecastStart': forecast_start.isoformat(),
             })
+        except RouteNotFoundError:
+            logger.info('Route plan could not be completed for an unmatched location or route')
+            return JsonResponse(
+                {'error': 'Could not find a suitable route. Check the locations and try again.'},
+                status=400,
+            )
         except requests.RequestException as exc:
-            return JsonResponse({'error': f'Routing, geocoding, or weather service unavailable: {exc}'}, status=502)
-        except Exception as exc:
-            return JsonResponse({'error': str(exc)}, status=400)
+            logger.warning('Route planning provider request failed: %s', exc)
+            return JsonResponse(
+                {'error': 'A routing or weather service is temporarily unavailable. Please try again.'},
+                status=502,
+            )
+        except Exception:
+            logger.exception('Unexpected error while planning a route')
+            return JsonResponse(
+                {'error': 'Could not calculate routes right now. Please try again later.'},
+                status=500,
+            )
 
 # Create your views here.

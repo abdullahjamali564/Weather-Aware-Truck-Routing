@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
-import { Circle, CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap } from 'react-leaflet'
+import { Circle, CircleMarker, MapContainer, Pane, Polyline, TileLayer, Tooltip, useMap } from 'react-leaflet'
 import './App.css'
 
 const API_URL = '/api/routes/'
@@ -109,6 +109,7 @@ function App() {
   const [heatmapEnabled, setHeatmapEnabled] = useState(true)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const requestController = useRef(null)
 
   const selectedRoute = useMemo(
     () => result.routes.find((route) => route.id === selectedId) || result.routes[0] || null,
@@ -117,20 +118,69 @@ function App() {
 
   const update = (field) => (event) => setForm((current) => ({ ...current, [field]: event.target.value }))
 
+  useEffect(() => () => requestController.current?.abort(), [])
+
+  const cancelRequest = () => {
+    requestController.current?.abort()
+    requestController.current = null
+    setLoading(false)
+    setError('Route calculation cancelled.')
+  }
+
   const submit = async (event) => {
     event.preventDefault()
+    if (loading) return
     setLoading(true)
     setError('')
+    const controller = new AbortController()
+    requestController.current = controller
     try {
-      const response = await axios.post(API_URL, form)
+      const response = await axios.post(API_URL, form, {
+        signal: controller.signal,
+        timeout: 90000,
+      })
       setResult(response.data)
       setSelectedId(response.data.recommendedId)
       setForecastHour(0)
     } catch (requestError) {
-      setError(requestError.response?.data?.error || 'Could not calculate routes. Check your connection and try again.')
+      if (!axios.isCancel(requestError)) {
+        const message = requestError.code === 'ECONNABORTED'
+          ? 'This is taking longer than expected. Please try again.'
+          : requestError.response?.data?.error
+        setError(message || 'Could not calculate routes. Check your connection and try again.')
+      }
     } finally {
-      setLoading(false)
+      if (requestController.current === controller) {
+        requestController.current = null
+        setLoading(false)
+      }
     }
+  }
+
+  const renderCheckpoint = (route, checkpoint, index, active) => {
+    const forecast = checkpoint.forecast?.[forecastHour]
+    const risk = forecast?.risk || checkpoint.risk
+    const color = forecast?.color || checkpoint.color
+    const weather = forecast || checkpoint.weather
+    return (
+      <CircleMarker
+        key={`marker-${route.id}-${checkpoint.mile}-${index}`}
+        center={[checkpoint.lat, checkpoint.lon]}
+        radius={active ? 7 : 4.5}
+        pathOptions={{
+          color: '#fff',
+          fillColor: active ? '#16a34a' : color,
+          fillOpacity: active ? 1 : 0.85,
+          weight: 2,
+        }}
+      >
+        <Tooltip>
+          <strong>{route.name} · {risk} risk · {forecastHour}h forecast</strong>
+          <br />Mile {checkpoint.mile} · ETA {formatEta(checkpoint.eta)} PKT
+          <br />Wind {weather.wind} km/h · Rain {weather.rain} mm/hr · Snow {weather.snow} cm/hr
+        </Tooltip>
+      </CircleMarker>
+    )
   }
 
   return (
@@ -142,16 +192,22 @@ function App() {
       <main>
         <aside className="sidebar">
           <div className="panel-heading"><p className="eyebrow">Pakistan trip planner</p><h1>Plan a safer route</h1></div>
-          <form onSubmit={submit}>
-            <label>Origin<input value={form.origin} onChange={update('origin')} required /></label>
-            <label>Destination<input value={form.destination} onChange={update('destination')} required /></label>
+          <form onSubmit={submit} aria-busy={loading}>
+            <label>Origin<input value={form.origin} onChange={update('origin')} maxLength={120} required /></label>
+            <label>Destination<input value={form.destination} onChange={update('destination')} maxLength={120} required /></label>
             <div className="form-row">
               <label>Departure · PKT<input type="datetime-local" value={form.departure} onChange={update('departure')} required /></label>
-              <label>Load weight<div className="weight-input"><input type="number" min="1" step="1" value={form.loadWeight} onChange={update('loadWeight')} required /><span>kg</span></div></label>
+              <label>Load weight · max 100,000 kg<div className="weight-input"><input type="number" min="1" max="100000" step="1" value={form.loadWeight} onChange={update('loadWeight')} required /><span>kg</span></div></label>
             </div>
             <div className="intervals"><span>Weather sampling</span>{[10, 25, 50].map((interval) => <button type="button" key={interval} className={Number(form.interval) === interval ? 'active' : ''} onClick={() => setForm((current) => ({ ...current, interval }))}>{interval} mi</button>)}</div>
-            <button className="calculate" type="submit" disabled={loading}>{loading ? 'Calculating...' : 'Calculate routes'} <span>→</span></button>
-            {error && <p className="error">{error}</p>}
+            <div className="form-actions">
+              <button className="calculate" type="submit" disabled={loading}>
+                {loading ? <><span className="loading-spinner" aria-hidden="true" />Checking routes…</> : <>Calculate routes <span aria-hidden="true">→</span></>}
+              </button>
+              {loading && <button className="cancel-request" type="button" onClick={cancelRequest}>Cancel</button>}
+            </div>
+            {loading && <p className="loading-message" role="status" aria-live="polite">Finding routes and checking weather. This can take a little while.</p>}
+            {error && <p className="error" role="alert">{error}</p>}
           </form>
           <div className="risk-key"><p>Risk level</p><div><span className="key-dot low"></span>Low</div><div><span className="key-dot moderate"></span>Moderate</div><div><span className="key-dot high"></span>High</div><div><span className="key-dot severe"></span>Severe</div><div><span className="key-dot no-travel"></span>No Travel</div></div>
           <details className="risk-rules">
@@ -162,7 +218,7 @@ function App() {
             <p>Heavy loads: &gt;30,000 lb at 45–54 mph means No Travel; &gt;40,000 lb at 35–44 mph means Severe.</p>
           </details>
         </aside>
-        <section className="workspace">
+        <section className="workspace" aria-busy={loading}>
           <div className="map-wrap">
             <MapContainer center={PAKISTAN_CENTER} zoom={5} scrollWheelZoom className="map">
               <FitRouteBounds routes={result.routes} />
@@ -237,20 +293,18 @@ function App() {
                   />
                 ))
               )}
-              {result.routes.flatMap((route) => route.checkpoints.map((checkpoint, index) => {
-                const active = route.id === selectedRoute?.id
-                const forecast = checkpoint.forecast?.[forecastHour]
-                const risk = forecast?.risk || checkpoint.risk
-                const color = forecast?.color || checkpoint.color
-                const weather = forecast || checkpoint.weather
-                return (
-                  <Fragment key={`marker-${route.id}-${checkpoint.mile}-${index}`}>
-                    <CircleMarker center={[checkpoint.lat, checkpoint.lon]} radius={active ? 6 : 4.5} pathOptions={{ color: '#fff', fillColor: color, fillOpacity: active ? 1 : 0.85, weight: 2 }}>
-                      <Tooltip><strong>{route.name} · {risk} risk · {forecastHour}h forecast</strong><br />Mile {checkpoint.mile} · ETA {formatEta(checkpoint.eta)} PKT<br />Wind {weather.wind} km/h · Rain {weather.rain} mm/hr · Snow {weather.snow} cm/hr</Tooltip>
-                    </CircleMarker>
-                  </Fragment>
-                )
-              }))}
+              {result.routes
+                .filter((route) => route.id !== selectedRoute?.id)
+                .flatMap((route) => route.checkpoints.map((checkpoint, index) =>
+                  renderCheckpoint(route, checkpoint, index, false)
+                ))}
+              {selectedRoute && (
+                <Pane name="selectedCheckpointPane" style={{ zIndex: 625 }}>
+                  {selectedRoute.checkpoints.map((checkpoint, index) =>
+                    renderCheckpoint(selectedRoute, checkpoint, index, true)
+                  )}
+                </Pane>
+              )}
             </MapContainer>
             <div className="forecast-control">
               <div className="forecast-title">
@@ -283,10 +337,33 @@ function App() {
             </div> : <div className="empty-routes">Enter origin and destination locations, then calculate route alternatives.</div>}
           </div>
           {selectedRoute && <div className="checkpoint-panel">
-            <div className="checkpoint-heading"><h3>{selectedRoute.name} checkpoints</h3><span>{selectedRoute.checkpoints.length} weather points</span></div>
-            <div className="checkpoint-list">{selectedRoute.checkpoints.map((checkpoint, index) => (
-              <div className="checkpoint" key={`${checkpoint.mile}-${index}`}><div className="checkpoint-mile"><span style={{ background: checkpoint.color }}></span><strong>{checkpoint.mile} mi</strong></div><div className="checkpoint-info"><strong>{checkpoint.risk}</strong><small>ETA {formatEta(checkpoint.eta)} PKT</small></div><div className="weather-info"><span>Wind <b>{checkpoint.weather.wind} km/h</b></span><span>Rain <b>{checkpoint.weather.rain} mm/hr</b></span><span>Snow <b>{checkpoint.weather.snow} cm/hr</b></span></div></div>
-            ))}</div>
+            <div className="checkpoint-heading">
+              <h3>{selectedRoute.name} checkpoints</h3>
+              <span>{selectedRoute.checkpoints.length} weather points · {forecastHour === 0 ? 'Now' : `+${forecastHour}h`} forecast</span>
+            </div>
+            <div className="checkpoint-list">{selectedRoute.checkpoints.map((checkpoint, index) => {
+              const forecast = checkpoint.forecast?.[forecastHour]
+              const risk = forecast?.risk || checkpoint.risk
+              const color = forecast?.color || checkpoint.color
+              const weather = forecast || checkpoint.weather
+              return (
+                <div className="checkpoint" key={`${checkpoint.mile}-${index}`}>
+                  <div className="checkpoint-mile">
+                    <span style={{ background: color }}></span>
+                    <strong>{checkpoint.mile} mi</strong>
+                  </div>
+                  <div className="checkpoint-info">
+                    <strong style={{ color }}>{risk}</strong>
+                    <small>ETA {formatEta(checkpoint.eta)} PKT</small>
+                  </div>
+                  <div className="weather-info">
+                    <span>Wind <b>{weather.wind} km/h</b></span>
+                    <span>Rain <b>{weather.rain} mm/hr</b></span>
+                    <span>Snow <b>{weather.snow} cm/hr</b></span>
+                  </div>
+                </div>
+              )
+            })}</div>
           </div>}
         </section>
       </main>

@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import tempfile
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -73,6 +74,22 @@ SECURE_SSL_REDIRECT = not DEBUG
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
 SECURE_HSTS_SECONDS = 31536000 if not DEBUG else 0
+
+CACHES = {
+    'default': {
+        'BACKEND': (
+            'django.core.cache.backends.locmem.LocMemCache'
+            if DEBUG else 'django.core.cache.backends.filebased.FileBasedCache'
+        ),
+        'LOCATION': (
+            'routewatch-local'
+            if DEBUG else os.environ.get(
+                'DJANGO_CACHE_DIR',
+                str(Path(tempfile.gettempdir()) / 'weather-aware-truck-routing-cache'),
+            )
+        ),
+    },
+}
 
 ROOT_URLCONF = 'backend.urls'
 
