@@ -45,6 +45,10 @@ The backend uses public, keyless services:
 
 No API keys are required. Routing and weather requests are made from the Django backend.
 
+## Live application
+
+The production application is hosted on Vercel: [Weather-Aware Truck Routing](https://weather-aware-truck-routing-teal-iota.vercel.app/).
+
 ## Deploy on Render
 
 The repository includes a Dockerfile and `render.yaml` blueprint. Push the project to a GitHub repository, then create a new Render Blueprint and select that repository. Render builds the React app, collects Django static assets, creates a generated Django secret, and starts the Django/Gunicorn service. The `/api/health/` endpoint is used for health checks.
@@ -52,6 +56,8 @@ The repository includes a Dockerfile and `render.yaml` blueprint. Push the proje
 The free Render service may sleep when idle. Public geocoding, routing, and forecast APIs are subject to their own availability and rate limits.
 
 ## 5–10 minute walkthrough
+
+The steps below are a recording outline; record the Loom video separately and include its link with the submission.
 
 1. Introduce the Lahore–Islamabad trip and show departure (PKT), load weight (kg), and each mile-based sampling interval.
 2. Calculate and compare all three routes; point out the recommendation order and travel-time tie-breaker.

@@ -16,11 +16,11 @@ from django.views.decorators.csrf import csrf_exempt
 
 RISK_ORDER = {'Low': 1, 'Moderate': 2, 'High': 3, 'Severe': 4, 'No Travel': 5}
 RISK_COLORS = {
-    'Low': '#12a66a',
-    'Moderate': '#f2b84b',
-    'High': '#ef7d32',
-    'Severe': '#db4b4b',
-    'No Travel': '#7d2e54',
+    'Low': '#16a34a',
+    'Moderate': '#eab308',
+    'High': '#f97316',
+    'Severe': '#dc2626',
+    'No Travel': '#7e22ce',
 }
 KG_PER_POUND = 0.45359237
 MM_PER_INCH = 25.4

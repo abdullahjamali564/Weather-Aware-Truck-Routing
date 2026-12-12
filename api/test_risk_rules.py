@@ -22,6 +22,27 @@ HOURLY_FORECAST = [
 
 
 class RiskRuleTests(SimpleTestCase):
+    def test_wind_threshold_boundaries(self):
+        cases = (
+            (24.999, 'Low'),
+            (25, 'Moderate'),
+            (34.999, 'Moderate'),
+            (35, 'High'),
+            (44.999, 'High'),
+            (45, 'Severe'),
+            (54.999, 'Severe'),
+            (55, 'No Travel'),
+        )
+        for wind, expected in cases:
+            with self.subTest(wind=wind):
+                self.assertEqual(classify_condition(wind, 0, 0, 20000), expected)
+
+    def test_load_wind_cutoffs_are_strict(self):
+        self.assertEqual(classify_condition(45, 0, 0, 30000), 'Severe')
+        self.assertEqual(classify_condition(45, 0, 0, 30000.001), 'No Travel')
+        self.assertEqual(classify_condition(35, 0, 0, 40000), 'High')
+        self.assertEqual(classify_condition(35, 0, 0, 40000.001), 'Severe')
+
     def test_rain_threshold_boundaries(self):
         self.assertEqual(classify_condition(20, 0.099, 0, 20000), 'Low')
         self.assertEqual(classify_condition(20, 0.10, 0, 20000), 'Moderate')
